@@ -356,7 +356,8 @@ def add_employee():
     try:
 
         conn = get_db_connection()
-        cursor = conn.cursor()
+        # Use RealDictCursor because RETURNING id is accessed by column name below.
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
 
         cursor.execute(
             """
