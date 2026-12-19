@@ -6,3 +6,4 @@ gunicorn
 python-dotenv
 requests
 bcrypt
+psycopg2-binary

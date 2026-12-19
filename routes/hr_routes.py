@@ -6,7 +6,6 @@ from flask import (
     current_app,
     g
 )
-
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 import re
@@ -16,7 +15,8 @@ from services.email_service import send_welcome_email
 
 import bcrypt
 import jwt
-from datetime import datetime, timedelta, timezone
+import psycopg2
+from psycopg2.extras import RealDictCursor
 
 hr_bp = Blueprint("hr", __name__)
 
@@ -245,7 +245,7 @@ def hr_login():
     try:
 
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
 
         cursor.execute(
             """
@@ -371,6 +371,7 @@ def add_employee():
                 joining_date
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
             """,
             (
                 employee_code,
@@ -384,12 +385,13 @@ def add_employee():
             )
         )
 
+        employee_id = cursor.fetchone()["id"]
         conn.commit()
 
         return jsonify({
             "success": True,
             "message": "Employee added successfully",
-            "employee_id": cursor.lastrowid
+            "employee_id": employee_id
         }), 201
 
     except Exception as e:
@@ -399,7 +401,7 @@ def add_employee():
 
         print("Add Employee Error:", repr(e))
 
-        if getattr(e, "errno", None) == 1062:
+        if getattr(e, "pgcode", None) == "23505":
             return jsonify({
                 "success": False,
                 "message": "Employee ID already exists"
@@ -433,7 +435,7 @@ def get_employees():
     try:
 
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
 
         cursor.execute(
             """
@@ -446,7 +448,7 @@ def get_employees():
                 gender,
                 department,
                 designation,
-                DATE_FORMAT(joining_date, '%Y-%m-%d') AS joining_date
+                TO_CHAR(joining_date, 'YYYY-MM-DD') AS joining_date
             FROM employees
             ORDER BY id DESC
             """
@@ -558,7 +560,7 @@ def update_employee(employee_id):
 
         print("Update Employee Error:", repr(e))
 
-        if getattr(e, "errno", None) == 1062:
+        if getattr(e, "pgcode", None) == "23505":
             return jsonify({
                 "success": False,
                 "message": "Employee ID already exists"
@@ -666,7 +668,7 @@ def get_salaries():
 
     try:
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
 
         cursor.execute("""
             SELECT
@@ -684,7 +686,7 @@ def get_salaries():
         for item in salaries:
             item["salary"] = float(item["salary"] or 0)
             if item["salary_month"] is not None:
-                item["salary_month"] = str(item["salary_month"])
+                item["salary_month"] = str(item["salary_month"]).strip().strip()
 
         return jsonify({"success": True, "salaries": salaries}), 200
 
@@ -733,7 +735,7 @@ def add_salary():
 
     try:
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
 
         cursor.execute(
             "SELECT id, employee_name FROM employees WHERE id = %s",
@@ -762,6 +764,7 @@ def add_salary():
             INSERT INTO employee_salaries
                 (employee_id, employee_name, salary, salary_month)
             VALUES (%s, %s, %s, %s)
+            RETURNING id
         """, (
             employee_id,
             employee["employee_name"],
@@ -769,7 +772,7 @@ def add_salary():
             salary_month
         ))
 
-        salary_id = cursor.lastrowid
+        salary_id = cursor.fetchone()["id"]
         conn.commit()
 
         return jsonify({
@@ -784,7 +787,7 @@ def add_salary():
             conn.rollback()
         print("Add Salary Error:", repr(e))
 
-        if getattr(e, "errno", None) == 1062:
+        if getattr(e, "pgcode", None) == "23505":
             return jsonify({
                 "success": False,
                 "message": "Salary already exists for this employee and month"
@@ -820,7 +823,7 @@ def update_salary(salary_id):
 
     try:
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
 
         cursor.execute("""
             SELECT id
@@ -873,7 +876,7 @@ def delete_salary(salary_id):
 
     try:
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
 
         cursor.execute("""
             SELECT id
@@ -924,16 +927,16 @@ def get_salary_months():
 
     try:
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
         cursor.execute("""
             SELECT DISTINCT salary_month
             FROM employee_salaries
             WHERE salary_month IS NOT NULL
-              AND salary_month REGEXP '^[0-9]{4}-(0[1-9]|1[0-2])$'
+              AND salary_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'
             ORDER BY salary_month DESC
         """)
 
-        months = [str(row["salary_month"]) for row in cursor.fetchall()]
+        months = [str(row["salary_month"]).strip() for row in cursor.fetchall()]
         return jsonify({"success": True, "months": months}), 200
 
     except Exception as e:
@@ -959,7 +962,7 @@ def get_monthly_salary_summary():
 
     try:
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
         cursor.execute("""
             SELECT
                 salary_month,
@@ -973,7 +976,7 @@ def get_monthly_salary_summary():
 
         rows = cursor.fetchall()
         for row in rows:
-            row["salary_month"] = str(row["salary_month"])
+            row["salary_month"] = str(row["salary_month"]).strip()
             row["total_employees"] = int(row["total_employees"] or 0)
             row["total_salary"] = float(row["total_salary"] or 0)
 
@@ -1013,11 +1016,11 @@ def get_salary_report():
 
     try:
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
 
         cursor.execute("""
             SELECT
-                COUNT(DISTINCT employee_id) AS total_employees,
+                 COUNT(DISTINCT employee_id) AS total_employees,
                 COALESCE(SUM(salary), 0) AS total_salary,
                 COALESCE(MAX(salary), 0) AS highest_salary,
                 COALESCE(MIN(salary), 0) AS lowest_salary,
@@ -1043,7 +1046,7 @@ def get_salary_report():
         records = cursor.fetchall()
         for item in records:
             item["salary"] = float(item["salary"] or 0)
-            item["salary_month"] = str(item["salary_month"])
+            item["salary_month"] = str(item["salary_month"]).strip().strip()
 
         return jsonify({
             "success": True,
